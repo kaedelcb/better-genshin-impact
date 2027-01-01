@@ -79,6 +79,68 @@ class ReclamationTests(unittest.TestCase):
             self.assertEqual((out/'app.dll').exists(),proof_job != 'same-job')
             self.assertTrue((recovery/'recovery-required.json').exists())
 
+    def test_interrupted_isolated_terminal_requires_matching_evidence(self):
+        job = 'Local\\Mistletoe-' + 'b'*32
+        for case in ('valid', 'missing', 'wrong-job', 'active', 'bool', 'wrong-identity', 'wrong-result', 'wrong-command',
+                     'bad-cleanup', 'conflicting-marker', 'bad-state', 'duplicate-key'):
+            with self.subTest(case=case):
+                base = self.root / 'Build' / 'validation-runs' / case
+                records = base / 'records'; recovery = records / 'recovery'; recovery.mkdir(parents=True)
+                artifacts = base / 'artifacts'; artifacts.mkdir()
+                request = records / 'validation-process-request.json'
+                entry = dict(isolated=True, purpose='isolated-validation', namespace=str(base), state='unknown',
+                             temporary_outputs=[str(artifacts)], recovery_directories=[str(recovery)],
+                             owner_pid=1234, roots=[str(base)])
+                command = dict(argv=['test', str(artifacts)], cwd=str(self.root))
+                (records / 'command.json').write_bytes(encode(command))
+                request.write_bytes(encode(dict(command, job=job, outcome=str(records / 'validation-process-result.json'))))
+                marker = recovery / 'inflight.json'
+                marker.write_bytes(encode(dict(job=job, request=str(request), state='bad' if case == 'bad-state' else 'starting')))
+                if case == 'conflicting-marker':
+                    (recovery / 'recovery-required.json').write_bytes(encode(dict(job=job, request=str(request), launch_attempted=False)))
+                if case == 'duplicate-key':
+                    marker.write_bytes(marker.read_bytes().replace(b'{', b'{"state":"starting",', 1))
+                identity = dict(job=job, pid=345, creation_filetime=123456)
+                if case == 'wrong-identity': identity['job'] = 'another-job'
+                (records / 'validation-process-identity.json').write_bytes(encode(identity))
+                (records / 'validation-process-result.json').write_bytes(encode(dict(exit_code=1 if case != 'wrong-result' else False)))
+                proof = dict(job=job, active_processes=0, helper_exit=0)
+                if case == 'wrong-job': proof['job'] = 'another-job'
+                if case == 'active': proof['active_processes'] = 1
+                if case == 'bool': proof['active_processes'] = False
+                if case == 'wrong-command': (records / 'command.json').write_bytes(encode(dict(command, argv=['other'])))
+                if case == 'bad-cleanup': (records / 'validation-cleanup.json').write_bytes(b'{')
+                if case != 'missing': (records / 'validation-tree-terminal.json').write_bytes(encode(proof))
+                with patch.object(s, '_process_alive', return_value=True):
+                    s.recover_isolated(dict(entries=[entry]))
+                    self.assertEqual(entry['state'], 'unknown')
+                with patch.object(s, '_process_alive', return_value=False):
+                    s.recover_isolated(dict(entries=[entry]))
+                self.assertEqual(entry['state'], 'failed' if case == 'valid' else 'unknown')
+                self.assertTrue(marker.is_file())
+                self.assertEqual(load(records / 'validation-process-result.json')['exit_code'], 1 if case != 'wrong-result' else False)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Job containment')
+    def test_job_accounting_persisted_before_final_measurement(self):
+        import process_runner
+        import validate_command
+        (self.root/'_workflow/storage-policy.json').write_bytes(encode(
+            dict(operation_bytes=1024*1024,retained_bytes=4*1024*1024,min_free_bytes=1)))
+        original = s.IsolatedSession.check
+        def interrupted(guard, *args, **kwargs):
+            records = guard.namespace / 'records'
+            if kwargs.get('measure') and (records / 'validation-process-result.json').exists() and not guard.process_unknown:
+                proof = load(records / 'validation-tree-terminal.json')
+                self.assertEqual(proof['active_processes'], 0)
+                self.assertEqual(proof['job'], load(records / 'validation-process-identity.json')['job'])
+                raise Blocked('final measurement interrupted')
+            return original(guard, *args, **kwargs)
+        with patch.object(s.IsolatedSession, 'check', interrupted), self.assertRaisesRegex(Blocked, 'final measurement interrupted'):
+            validate_command.run(self.root, [sys.executable, '-B', '-c', 'raise SystemExit(1)', '{artifacts}'], 15)
+        entry = load(s.control_dir(self.root) / 'ledger.json')['entries'][-1]
+        self.assertEqual(entry['state'], 'failed')
+        self.assertEqual(load(Path(entry['namespace']) / 'records/validation-process-result.json')['exit_code'], 1)
+
     def test_missing_request_only_recovers_proven_prelaunch_failure(self):
         job='Local\\Mistletoe-'+'a'*32
         cases={'legacy':False,'explicit':False,'mismatched_job':True,'active_job':True,

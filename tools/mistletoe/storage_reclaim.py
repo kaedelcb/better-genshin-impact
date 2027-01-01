@@ -617,6 +617,55 @@ def prelaunch_cleanup_proven(entry, marker, request, failure, proof):
             and stat.S_ISREG(stdin.st_mode) and stdin.st_size==0)
 
 
+def _isolated_terminal_proven(entry, marker, request, job):
+    """The runner may have fsynced the terminal result before the owner exited.
+
+    Only the standard isolated validation layout qualifies. Require the original
+    command, request, helper, result and terminal accounting to agree; never infer
+    the process count from absence of a PID, a Job name, or an exit code alone.
+    """
+    import storage_limits as storage
+    from review_support import load
+    if entry.get('isolated') is not True or entry.get('purpose') != 'isolated-validation':
+        return False
+    namespace = Path(entry['namespace'])
+    records = namespace / 'records'
+    artifacts = namespace / 'artifacts'
+    if (entry.get('temporary_outputs') != [str(artifacts)] or
+            entry['recovery_directories'] != [str(records / 'recovery')] or
+            marker.parent != records / 'recovery' or request != records / 'validation-process-request.json'):
+        return False
+    if not isinstance(job, str):
+        return False
+    evidence = load(storage.regular_tree(marker))
+    if marker.name == 'inflight.json' and evidence.get('state') != 'starting':
+        return False
+    if marker.name == 'recovery-required.json' and evidence.get('launch_attempted') is not True:
+        return False
+    if evidence.get('job') != job or evidence.get('request') != str(request):
+        return False
+    suffix = job.removeprefix('Local\\Mistletoe-')
+    if not job.startswith('Local\\Mistletoe-') or len(suffix) != 32 or any(c not in '0123456789abcdef' for c in suffix):
+        return False
+    def read(name):
+        return load(storage.regular_tree(records / ('validation-' + name + '.json')))
+    terminal = read('tree-terminal')
+    identity = read('process-identity')
+    result = read('process-result')
+    original = read('process-request')
+    command = load(storage.regular_tree(records / 'command.json'))
+    return (terminal.get('job') == identity.get('job') == original.get('job') == job and
+            type(terminal.get('active_processes')) is int and terminal['active_processes'] == 0 and
+            type(terminal.get('helper_exit')) is int and terminal['helper_exit'] == 0 and
+            type(identity.get('pid')) is int and identity['pid'] > 0 and
+            type(identity.get('creation_filetime')) is int and identity['creation_filetime'] > 0 and
+            type(result.get('exit_code')) is int and
+            original.get('outcome') == str(records / 'validation-process-result.json') and
+            command.get('cwd') == original.get('cwd') == str(namespace.parents[2]) and
+            command.get('argv') == original.get('argv') and isinstance(command['argv'], list) and
+            all(isinstance(arg, str) for arg in command['argv']) and any(str(artifacts) in arg for arg in command['argv']))
+
+
 def unresolved_recovery(entry):
     """Keep uncertainty, but a job-bound zero-process cleanup proof permits disposal.
 
@@ -638,6 +687,8 @@ def unresolved_recovery(entry):
                         or not request.name.endswith('-process-request.json')):
                     return True
                 proof_path=request.with_name(request.name.removesuffix('-process-request.json')+'-cleanup.json')
+                if missing_record(proof_path) and _isolated_terminal_proven(entry, marker, request, value['job']):
+                    continue
                 proof=json.loads(storage.regular_tree(proof_path).read_text(encoding='utf-8'))
                 if (not isinstance(value.get('job'),str) or not value['job'] or proof.get('job') != value['job']
                         or type(proof.get('active_processes')) is not int or proof['active_processes'] != 0):

@@ -118,11 +118,20 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
             except subprocess.TimeoutExpired: pass
         helper_exit=proc.returncode
         require(helper_exit == 0 and outcome.exists(), 'runner did not publish a normal terminal result')
+        result = load(outcome)
+        require(type(result.get('exit_code')) is int, 'invalid command exit code')
         require(job.active() == 0, 'owned descendants still active after command completion')
+        terminal = directory / (phase + '-tree-terminal.json')
+        proof = {'job': job.name, 'active_processes': 0, 'helper_exit': helper_exit}
+        if isinstance(guard, storage.IsolatedSession):
+            # Fsync the observed Job accounting before any more ledger waits. The
+            # bounded terminal record is charged by the mandatory check below;
+            # this is not evidence of validation success or permission to skip it.
+            storage.failure_record(terminal, proof)
         if guard is not None:
             guard.process_unknown=False; guard.check(measure=True)
-        result = load(outcome)
-        publish(directory / (phase + '-tree-terminal.json'), {'job': job.name, 'active_processes': 0, 'helper_exit': helper_exit})
+        if not isinstance(guard, storage.IsolatedSession):
+            publish(terminal, proof)
         inflight.unlink()
         return result['exit_code'], stdout_file, stderr_file
     except BaseException:
@@ -136,12 +145,13 @@ def run(argv, *, cwd, env, directory, recovery_directory, phase, timeout, input_
                 if proc is not None and proc.poll() is None:
                     proc.kill()  # Stop our helper even if cancellation raced its Job assignment.
                     proc.wait(timeout=5)
-                job.terminate()
-                if storage.ACTIVE.get() is not None: storage.ACTIVE.get().process_unknown=False
                 if proc is not None:
                     proc.wait(timeout=5)
+                job.terminate()
+                require(not launch_attempted or proc is not None, 'helper identity unavailable after attempted launch')
                 storage.failure_record(directory / (phase + '-cleanup.json'), {'job': job.name,
                     'active_processes': 0, 'launch_attempted': launch_attempted})
+                if storage.ACTIVE.get() is not None: storage.ACTIVE.get().process_unknown=False
             except BaseException:
                 pass  # Never infer cleanup success; retained inflight/lock require inspection.
         raise
