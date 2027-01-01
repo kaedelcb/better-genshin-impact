@@ -285,11 +285,18 @@ public sealed partial class RoomOperations
             && (i.Kind != "WaitingTask" || !request.DeferForManualWork)
             && (i.Kind != "CompletionAction" || canTakeCompletion)
             && (!request.RegistrationProbe || i.Kind is "ManualOnline" or "ResetLocal" or "StopPurchase" or "EndRound")).ToArray() ?? [];
+        // 小号全部释放后，原轮不再参与活动轮次投影。只为仍在独立收尾的主号重新确认释放事实，
+        // 让重启后的 BGI 能继续读取原轮，同时保留其他轮次的站位观测时间。
+        var finishingRoundId = room.State.Snapshot().Mains.FirstOrDefault(m => m.Uid == uid && m.Participating
+            && m.Phase == MainPhase.Finishing)?.RoundId;
         return new(true, settings, PurchaseView(room, players), instructions,
             room.Rounds.Values.Select(view => view with
             {
                 Snapshot = view.Snapshot with
                 {
+                    ServerTimeUtc = view.RoundId == finishingRoundId && !view.Snapshot.CollectionTimedOut
+                        && view.Snapshot.Members is { Count: 3 } holders && holders.All(h => h.Released)
+                        ? now : view.Snapshot.ServerTimeUtc,
                     CompletedRoutes = room.CompletedRoutes.GetValueOrDefault(view.RoundId + ":" + uid),
                     UnconfirmedRoutes = room.RunningRoutes.GetValueOrDefault(view.RoundId + ":" + uid)
                 }

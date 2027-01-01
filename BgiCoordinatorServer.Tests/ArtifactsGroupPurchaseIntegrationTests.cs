@@ -2099,10 +2099,13 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal("gathering_recovery_timeout", end.Reason);
     }
 
-    [Fact]
-    public async Task FourParticipantsAndEarlyHolderHandoffDoNotWaitForPreviousMainCompletion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FourParticipantsAndEarlyHolderHandoffDoNotWaitForPreviousMainCompletion(bool stopDuringRecovery)
     {
-        var (h, code, clients) = await Room(new() { [Uids[0]] = "主号昵称", [Uids[4]] = "占位昵称" });
+        var clock = new Clock();
+        var (h, code, clients) = await Room(new() { [Uids[0]] = "主号昵称", [Uids[4]] = "占位昵称" }, controlTimeProvider: clock);
         var settings = new PurchaseRoomSettings(Uids.Skip(4).ToList());
         Task<PurchaseSyncReply> Sync(string uid, bool ready = true, PurchaseEvent[]? events = null,
             PurchaseRoomSettings? configure = null, string? route = "A", string[]? ack = null) =>
@@ -2181,7 +2184,35 @@ public sealed class ArtifactsGroupPurchaseIntegrationTests
         Assert.Equal("占位新名", secondStart.Context.MemberNames[Uids[4]]);
         Assert.Equal(Uids[1], second.View!.CurrentHostUid);
         Assert.Equal("Finishing", second.View.Members.Single(m => m.Uid == Uids[0]).State);
+        // 原主号重启时，三个小号已转入下一轮。只更新原主号独立收尾的快照时间。
+        var released = second.Rounds.Single(r => r.RoundId == round).Snapshot;
+        Assert.All(released.Members, m => Assert.True(m.Released));
+        clock.Now = clock.Now.AddMinutes(23);
+        var recovering = await Sync(Uids[0], events: [new(round, "report", new(PurchasePhase.Recovering), StartInstructionId: start.Id)]);
+        var resumed = recovering.Rounds.Single(r => r.RoundId == round).Snapshot;
+        clock.Now = clock.Now.AddSeconds(21);
+        var next = await Sync(Uids[0]);
+        var refreshed = next.Rounds.Single(r => r.RoundId == round).Snapshot;
+        Assert.Equal(recovering.ServerTimeUtc!.Value.UtcDateTime, resumed.ServerTimeUtc);
+        Assert.Equal(next.ServerTimeUtc!.Value.UtcDateTime, refreshed.ServerTimeUtc);
+        Assert.Equal(released.Members, refreshed.Members);
+        Assert.False(refreshed.CollectionTimedOut);
+        Assert.Equal(Uids[1], next.View!.CurrentHostUid);
+        Assert.Equal(released.ServerTimeUtc, (await Sync(Uids[1])).Rounds.Single(r => r.RoundId == round).Snapshot.ServerTimeUtc);
+        clock.Now = clock.Now.AddSeconds(1);
+        if (stopDuringRecovery)
+        {
+            await StopPurchase(h, clients[Uids[0]], code, Uids[0]);
+            var stopped = await Sync(Uids[0], ready: false);
+            Assert.Contains(stopped.Instructions, i => i.Kind == "StopPurchase" || i.Kind == "EndRound");
+            var ended = stopped.Rounds.Single(r => r.RoundId == round).Snapshot;
+            Assert.True(ended.CollectionTimedOut);
+            Assert.Equal(released.ServerTimeUtc, ended.ServerTimeUtc);
+            Assert.Equal(Uids[1], stopped.View!.CurrentHostUid);
+            return;
+        }
         var firstDone = await Sync(Uids[0], events: [new(round, "groupCompleted")]);
+        Assert.Equal(released.ServerTimeUtc, firstDone.Rounds.Single(r => r.RoundId == round).Snapshot.ServerTimeUtc);
         Assert.Single(firstDone.Instructions.Where(i => i.Kind == "CompletionAction"));
         Assert.Equal(Uids[1], firstDone.View!.CurrentHostUid);
     }
