@@ -33,6 +33,12 @@ test('legacy console links before and after login use the official HTTPS square 
     }
 });
 
+test('legacy console uses its own HTTP square when the temporary switch enables it', async () => {
+    const links = await entries('http://121.4.78.52:8080/', true);
+    assert.ok(links.every(link => !link.hidden));
+    assert.deepEqual(links.map(link => link.href), ['/team', '/team', '/admin/team']);
+});
+
 test('other hosts and ordinary HTTPS retain same-origin availability checks', async () => {
     for (const url of ['https://www.autobgi.cn/', 'http://127.0.0.1:8080/', 'http://example.invalid:8080/']) {
         assert.ok((await entries(url, false)).every(link => link.hidden));

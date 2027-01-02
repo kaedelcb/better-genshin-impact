@@ -83,6 +83,17 @@ public sealed class TeamSquareHttpTests
         Assert.Equal(200, (await http.Send("GET", "/api/admin/team/settings", member)).Status);
     }
 
+    [Fact]
+    public async Task PlainHttpTeamRoutesRequireExplicitTemporarySwitch()
+    {
+        await using var blocked = new InProcessHttp(enabled: true);
+        Assert.Equal(400, (await blocked.Send("GET", "/api/team/public", scheme: "http")).Status);
+        await using var allowed = new InProcessHttp(enabled: true, allowHttp: true);
+        Assert.Equal(200, (await allowed.Send("GET", "/api/team/public", scheme: "http")).Status);
+        Assert.True((await allowed.Send("GET", "/api/team/available", scheme: "http")).Json.GetProperty("enabled").GetBoolean());
+        Assert.Equal(200, (await allowed.Send("GET", "/api/team/public", scheme: "https")).Status);
+    }
+
     // Uses the mapped production endpoints with real cookie and antiforgery middleware, without binding a port.
     private sealed class InProcessHttp : IAsyncDisposable
     {
@@ -92,7 +103,7 @@ public sealed class TeamSquareHttpTests
         private readonly RequestDelegate _pipeline;
         internal string DataRoot => Path.Combine(_root.FullName, "team-data");
 
-        internal InProcessHttp(bool enabled)
+        internal InProcessHttp(bool enabled, bool allowHttp = false)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = _root.FullName, EnvironmentName = "Production" });
             builder.Logging.ClearProviders(); // The synthetic host must not write to the workstation's Windows Event Log.
@@ -100,6 +111,7 @@ public sealed class TeamSquareHttpTests
             {
                 ["TEAM_ENABLED"] = enabled ? "true" : "false",
                 ["TEAM_REGISTRATION_READY"] = "true",
+                ["TEAM_ALLOW_HTTP"] = allowHttp ? "true" : "false",
                 ["TEAM_DATA_ROOT"] = DataRoot,
                 ["TEAM_EMAIL_KEY"] = Convert.ToBase64String(new byte[32]),
                 ["BGI_UPDATE_ROOT"] = Path.Combine(_root.FullName, "update-data")
@@ -158,10 +170,11 @@ public sealed class TeamSquareHttpTests
         }
 
         internal async Task<Reply> Send(string method, string path, CookieContainer? cookies = null, object? body = null,
-            string? csrf = null, string origin = Site)
+            string? csrf = null, string? origin = null, string scheme = "https")
         {
             using var scope = _app.Services.CreateScope();
-            var uri = new Uri(Site + path);
+            var uri = new Uri((scheme == "http" ? "http://team.example.invalid" : Site) + path);
+            origin ??= uri.GetLeftPart(UriPartial.Authority);
             var context = Context(scope.ServiceProvider, method, uri);
             context.Request.Headers.Origin = origin;
             if (cookies is not null) context.Request.Headers.Cookie = cookies.GetCookieHeader(uri);

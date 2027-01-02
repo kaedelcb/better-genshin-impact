@@ -27,6 +27,7 @@ services:
       # 与房间、更新包及线路分开持久化。未经启用不建库；密钥仅由部署环境注入。
       - TEAM_ENABLED=${TEAM_ENABLED:-false}
       - TEAM_REGISTRATION_READY=${TEAM_REGISTRATION_READY:-false}
+      - TEAM_ALLOW_HTTP=${TEAM_ALLOW_HTTP:-false}
       - TEAM_DATA_ROOT=/app/data/team
       - TEAM_EMAIL_KEY=${TEAM_EMAIL_KEY:-}
     volumes:

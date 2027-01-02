@@ -25,7 +25,8 @@ internal static class TeamHosting
         builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
         builder.Services.AddMemoryCache();
         builder.Services.AddSingleton(new TeamAvailability(builder.Configuration.GetValue<bool>("TEAM_ENABLED"),
-            builder.Configuration.GetValue<bool?>("TEAM_REGISTRATION_READY") ?? builder.Environment.IsDevelopment()));
+            builder.Configuration.GetValue<bool?>("TEAM_REGISTRATION_READY") ?? builder.Environment.IsDevelopment(),
+            builder.Configuration.GetValue<bool>("TEAM_ALLOW_HTTP")));
         builder.Services.AddSingleton(sp => new TeamDatabase(DataRoot(builder.Environment, builder.Configuration),
             Convert.FromBase64String(builder.Configuration["TEAM_EMAIL_KEY"] ?? "")));
         builder.Services.AddScoped<TeamRequestIdentity>();
@@ -116,7 +117,9 @@ internal static class TeamHosting
             c.Response.Headers.XContentTypeOptions = "nosniff";
             c.Response.Headers["Referrer-Policy"] = "same-origin";
             c.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'";
-            bool available = c.RequestServices.GetRequiredService<TeamAvailability>().Enabled && Secure(c);
+            var team = c.RequestServices.GetRequiredService<TeamAvailability>();
+            bool secured = Secure(c) || team.AllowHttp;
+            bool available = team.Enabled && secured;
             if (HttpMethods.IsGet(c.Request.Method) && c.Request.Path.Equals("/api/team/available", StringComparison.OrdinalIgnoreCase))
             {
                 await c.Response.WriteAsJsonAsync(new { enabled = available });
@@ -124,7 +127,7 @@ internal static class TeamHosting
             }
             if (!available)
             {
-                c.Response.StatusCode = !Secure(c) ? 400 : 503;
+                c.Response.StatusCode = !secured ? 400 : 503;
                 if (c.Request.Path.StartsWithSegments("/api"))
                     await c.Response.WriteAsJsonAsync(new { code = "TEAM_UNAVAILABLE", message = "组队广场暂不可用，请从正式 HTTPS 控制台进入。" });
                 else
@@ -256,7 +259,7 @@ internal static class TeamHosting
     }
 }
 
-internal sealed record TeamAvailability(bool Enabled, bool RegistrationReady);
+internal sealed record TeamAvailability(bool Enabled, bool RegistrationReady, bool AllowHttp = false);
 internal sealed class TeamContactSweep(TeamAvailability active, IServiceProvider services, ILogger<TeamContactSweep> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
