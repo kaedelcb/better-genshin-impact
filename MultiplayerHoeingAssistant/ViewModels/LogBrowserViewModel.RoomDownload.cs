@@ -25,6 +25,8 @@ public sealed partial class LogBrowserViewModel
     }
 
     public bool CanUseSingleRemoteLogs => !IsRoomLogDownloadRunning;
+    /// <summary>是否有远程日志下载在进行（单个文件下载或整房间收集）；清理 remote_downloads 前须等它结束。</summary>
+    public bool IsDownloadActive => IsRoomLogDownloadRunning || _download != null;
     private string _roomLogDownloadStatus = "";
     public string RoomLogDownloadStatus { get => _roomLogDownloadStatus; private set => SetProperty(ref _roomLogDownloadStatus, value); }
     private double _roomLogDownloadProgress;

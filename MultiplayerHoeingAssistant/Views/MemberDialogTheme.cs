@@ -109,4 +109,63 @@ internal static class MemberDialogTheme
         window.Content = panel;
         return window.ShowDialog() == true ? MessageBoxResult.Yes : MessageBoxResult.No;
     }
+
+    // 自定义按钮文案的确认弹窗（如清理确认），视觉沿用 ShowYesNo。
+    internal static bool ShowConfirm(Window? owner, string title, string message, string confirmText, string cancelText = "取消", double width = 400)
+    {
+        var window = new Window
+        {
+            Title = title, Width = width, SizeToContent = SizeToContent.Height,
+            MaxHeight = Math.Max(240, SystemParameters.WorkArea.Height - 48),
+            WindowStartupLocation = owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
+            Owner = owner, ResizeMode = ResizeMode.NoResize,
+            FontFamily = new FontFamily("HarmonyOS Sans SC, Microsoft YaHei"),
+            Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x19, 0x43))
+        };
+        Apply(window);
+        QuickHoeingConfirmationWindow.FitToOwnerWorkArea(window);
+        var panel = new Grid { Margin = new Thickness(20) };
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        panel.Children.Add(new TextBlock
+        {
+            Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0xE8, 0xC9, 0x6D)),
+            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 16)
+        });
+        var body = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new TextBlock
+            {
+                Text = message, FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 20,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xB1, 0xD4)),
+                HorizontalAlignment = HorizontalAlignment.Center
+            }
+        };
+        Grid.SetRow(body, 1);
+        panel.Children.Add(body);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 20, 0, 0)
+        };
+        var confirm = new Button
+        {
+            Content = confirmText, IsDefault = true, MinWidth = 80, Height = 30,
+            Style = (Style)window.FindResource("MemberDialogPrimaryButton")
+        };
+        var cancel = new Button { Content = cancelText, IsCancel = true, MinWidth = 80, Height = 30, Margin = new Thickness(0, 0, 10, 0) };
+        window.Loaded += (_, _) => confirm.Focus();
+        confirm.Click += (_, _) => window.DialogResult = true;
+        cancel.Click += (_, _) => window.DialogResult = false;
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(confirm);
+        Grid.SetRow(buttons, 2);
+        panel.Children.Add(buttons);
+        window.Content = panel;
+        return window.ShowDialog() == true;
+    }
 }

@@ -596,12 +596,34 @@ public static class BgiPackageUpdateService
 
     private static string? PruneExpiredBackups(string targetRoot, IProgress<string>? progress)
     {
-        var root = Path.Combine(targetRoot, BackupRootDirName);
         var cutoff = DateTime.Now.AddDays(-BackupRetentionDays);
         var failed = new List<string>();
+        foreach (var backup in FindExpiredBackups(targetRoot, cutoff, failed))
+        {
+            try
+            {
+                progress?.Report($"正在清理过期备份 {backup.Name}…");
+                backup.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failed.Add($"{backup.Name}：{ex.Message}");
+            }
+        }
+        return failed.Count == 0 ? null : $"有过期备份未能清理：{string.Join("；", failed)}";
+    }
+
+    /// <summary>
+    /// 列出 _update_backup 下超过保留期、来源可确认且不含链接的备份目录。
+    /// 目录本身不可读或不是普通目录时记入 failed，返回已找到的部分。
+    /// </summary>
+    internal static List<DirectoryInfo> FindExpiredBackups(string targetRoot, DateTime cutoff, List<string>? failed = null)
+    {
+        var result = new List<DirectoryInfo>();
+        var root = Path.Combine(targetRoot, BackupRootDirName);
         try
         {
-            if (!ReadBackupDirectory(root)) return null;
+            if (!ReadBackupDirectory(root)) return result;
             foreach (var backup in new DirectoryInfo(root).EnumerateDirectories())
             {
                 try
@@ -615,20 +637,19 @@ public static class BgiPackageUpdateService
 
                     // 不跟随备份里后来加入的链接，也不删除这类来源已不确定的备份。
                     if (ContainsBackupLinks(backup)) continue;
-                    progress?.Report($"正在清理过期备份 {backup.Name}…");
-                    backup.Delete(recursive: true);
+                    result.Add(backup);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    failed.Add($"{backup.Name}：{ex.Message}");
+                    failed?.Add($"{backup.Name}：{ex.Message}");
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            failed.Add(ex.Message);
+            failed?.Add(ex.Message);
         }
-        return failed.Count == 0 ? null : $"有过期备份未能清理：{string.Join("；", failed)}";
+        return result;
     }
 
     private static bool ContainsBackupLinks(DirectoryInfo directory)

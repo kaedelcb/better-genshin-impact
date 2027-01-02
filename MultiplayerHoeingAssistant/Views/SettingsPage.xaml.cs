@@ -1,5 +1,7 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using MultiplayerHoeingAssistant.Services;
 
 namespace MultiplayerHoeingAssistant.Views;
 
@@ -19,6 +21,7 @@ public partial class SettingsPage : UserControl
         {
             if (e.NewValue is true) PetSettingsExpander.IsExpanded = false;
             if (e.NewValue is true) RefreshWebBrowsers();
+            if (e.NewValue is true) _ = RefreshCleanupPlanAsync();
         };
         _codeTimer.Tick += (_, _) => RefreshWebCode();
     }
@@ -117,5 +120,138 @@ public partial class SettingsPage : UserControl
         try { vm.WebOwners.Revoke(id); vm.AddLog("[网页授权] 已撤销一个网页浏览器的授权"); }
         catch (Exception ex) { vm.AddLog("[网页授权] 撤销失败：" + ex.Message); }
         RefreshWebBrowsers();
+    }
+
+    // ---------- 清理与存储 ----------
+    private bool _cleanupBusy;
+    private enum CleanupMode { Logs, Updates, All }
+
+    private DiskCleanupService? CreateCleanupService()
+        => Vm is { } vm
+            ? new DiskCleanupService(Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, () => vm.Config?.BgiPath)
+            : null;
+
+    private bool IsRemoteLogDownloadActive()
+        => Window.GetWindow(this) is MainWindow { Dodoco: { } dodoco } && dodoco.Browser.IsDownloadActive;
+
+    private async Task RefreshCleanupPlanAsync()
+    {
+        if (_cleanupBusy || CreateCleanupService() is not { } service) return;
+        CleanupSummaryText.Text = "正在统计…";
+        CleanupLogsSizeText.Text = "正在统计…";
+        CleanupUpdatesSizeText.Text = "正在统计…";
+        CleanupPlan plan;
+        try { plan = await Task.Run(service.Scan); }
+        catch (Exception ex)
+        {
+            CleanupSummaryText.Text = "统计失败";
+            CleanupLogsSizeText.Text = CleanupUpdatesSizeText.Text = "";
+            CleanupStatusText.Text = "统计可清理空间失败：" + ex.Message;
+            return;
+        }
+        if (_cleanupBusy) return;
+        ApplyCleanupPlan(plan);
+    }
+
+    private void ApplyCleanupPlan(CleanupPlan plan)
+    {
+        CleanupSummaryText.Text = plan.HasWork ? $"可清理 {DiskCleanupService.FormatBytes(plan.TotalBytes)}" : "没有可清理的文件";
+        CleanupLogsSizeText.Text = FormatCategory(plan.Logs);
+        CleanupUpdatesSizeText.Text = FormatCategory(plan.Updates);
+        CleanupLogsButton.IsEnabled = !_cleanupBusy && plan.Logs.HasWork;
+        CleanupUpdatesButton.IsEnabled = !_cleanupBusy && plan.Updates.HasWork;
+        CleanupAllButton.IsEnabled = !_cleanupBusy && plan.HasWork;
+
+        static string FormatCategory(CleanupCategoryPlan category)
+            => category.HasWork
+                ? $"当前可清理 {DiskCleanupService.FormatBytes(category.Bytes)}（{category.FileCount} 个文件）"
+                : "当前没有可清理的文件";
+    }
+
+    private void SetCleanupButtonsEnabled(bool enabled)
+    {
+        CleanupLogsButton.IsEnabled = enabled;
+        CleanupUpdatesButton.IsEnabled = enabled;
+        CleanupAllButton.IsEnabled = enabled;
+    }
+
+    private async void CleanupLogsClick(object sender, RoutedEventArgs e) => await RunCleanupAsync(CleanupMode.Logs);
+    private async void CleanupUpdatesClick(object sender, RoutedEventArgs e) => await RunCleanupAsync(CleanupMode.Updates);
+    private async void CleanupAllClick(object sender, RoutedEventArgs e) => await RunCleanupAsync(CleanupMode.All);
+
+    private async Task RunCleanupAsync(CleanupMode mode)
+    {
+        if (_cleanupBusy || CreateCleanupService() is not { } service) return;
+        if (mode is not CleanupMode.Updates && IsRemoteLogDownloadActive())
+        {
+            CleanupStatusText.Text = "正在下载远程日志，请等待下载结束后再清理。";
+            return;
+        }
+        _cleanupBusy = true;
+        SetCleanupButtonsEnabled(false);
+        try
+        {
+            var plan = await Task.Run(service.Scan);
+            ApplyCleanupPlan(plan);
+            var hasWork = mode switch
+            {
+                CleanupMode.Logs => plan.Logs.HasWork,
+                CleanupMode.Updates => plan.Updates.HasWork,
+                _ => plan.HasWork
+            };
+            if (!hasWork)
+            {
+                CleanupStatusText.Text = "没有可清理的文件。";
+                return;
+            }
+            if (!MemberDialogTheme.ShowConfirm(Window.GetWindow(this), "确认清理", BuildCleanupConfirmMessage(mode, plan), "清理"))
+            {
+                CleanupStatusText.Text = "已取消清理。";
+                return;
+            }
+            CleanupStatusText.Text = "正在清理…";
+            var result = await Task.Run(() => mode switch
+            {
+                CleanupMode.Logs => service.CleanLogs(),
+                CleanupMode.Updates => service.CleanUpdates(),
+                _ => service.CleanAll()
+            });
+            var summary = FormatCleanupResult(result);
+            CleanupStatusText.Text = summary;
+            Vm?.AddLog("[清理] " + summary.Replace("\n", "；"));
+        }
+        catch (Exception ex)
+        {
+            CleanupStatusText.Text = "清理失败：" + ex.Message;
+        }
+        finally
+        {
+            _cleanupBusy = false;
+            SetCleanupButtonsEnabled(false);
+        }
+        await RefreshCleanupPlanAsync();
+    }
+
+    private static string BuildCleanupConfirmMessage(CleanupMode mode, CleanupPlan plan)
+    {
+        var lines = new List<string> { "将删除以下文件，删除后无法恢复：" };
+        if ((mode is CleanupMode.Logs or CleanupMode.All) && plan.Logs.HasWork)
+            lines.Add($"· 助手日志：{DiskCleanupService.FormatBytes(plan.Logs.Bytes)}（{plan.Logs.FileCount} 个文件）");
+        if ((mode is CleanupMode.Updates or CleanupMode.All) && plan.Updates.HasWork)
+            lines.Add($"· 更新文件：{DiskCleanupService.FormatBytes(plan.Updates.Bytes)}（{plan.Updates.FileCount} 个文件）");
+        lines.Add("");
+        lines.Add(mode == CleanupMode.Updates
+            ? "设置、运行日志和其他数据不会被删除；正在使用的文件会自动跳过。"
+            : "设置、锄地统计、异常记录、外部导入日志和监控规则不会被删除。");
+        return string.Join("\n", lines);
+    }
+
+    private static string FormatCleanupResult(CleanupResult result)
+    {
+        var text = result.DeletedFiles == 0
+            ? "没有删除任何文件。"
+            : $"清理完成：释放 {DiskCleanupService.FormatBytes(result.FreedBytes)}，删除 {result.DeletedFiles} 个文件。";
+        foreach (var note in result.Notes) text += "\n" + note;
+        return text;
     }
 }

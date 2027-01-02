@@ -934,6 +934,78 @@
                 </Grid>
             </Border>
 
+            <!-- ========== 卡片：清理与存储（折叠式，与启动策略卡片同款交互） ========== -->
+            <Border Style="{DynamicResource QuestCard}" Margin="0,0,0,16">
+                <Expander x:Name="CleanupExpander" AutomationProperties.Name="清理与存储" IsExpanded="False" Margin="0,0,0,4" Style="{StaticResource CardExpander}">
+                    <Expander.Header>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="清理与存储" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource White}"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,4,0,0">
+                                <TextBlock x:Name="CleanupSummaryText" Text="正在统计…" FontSize="12" Foreground="{DynamicResource Dim}"/>
+                                <Path Style="{StaticResource CardChevron}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Expander.Header>
+                    <StackPanel Margin="0,8,0,0">
+                        <Border Background="#1E262660" CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="助手日志" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource White}"/>
+                                    <TextBlock Text="清理运行日志、卡死转储、事件快照和已下载的远程日志；保留锄地统计、异常记录、外部导入日志和全部设置。"
+                                               FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                               MaxWidth="400" HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="CleanupLogsSizeText" Text="正在统计…" FontSize="11" Foreground="{DynamicResource GoldText}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <Button x:Name="CleanupLogsButton" Grid.Column="1" Content="清理日志" Style="{DynamicResource BtnGhost}"
+                                        VerticalAlignment="Center" Margin="10,0,0,0" IsEnabled="False" Click="CleanupLogsClick"/>
+                            </Grid>
+                        </Border>
+                        <Border Background="#1E262660" CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="更新文件" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource White}"/>
+                                    <TextBlock Text="清理更新时改名的 .old 文件、旧版回滚备份和超过 10 天的更新备份；正在使用的文件会自动跳过。"
+                                               FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                               MaxWidth="400" HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="CleanupUpdatesSizeText" Text="正在统计…" FontSize="11" Foreground="{DynamicResource GoldText}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <Button x:Name="CleanupUpdatesButton" Grid.Column="1" Content="清理更新文件" Style="{DynamicResource BtnGhost}"
+                                        VerticalAlignment="Center" Margin="10,0,0,0" IsEnabled="False" Click="CleanupUpdatesClick"/>
+                            </Grid>
+                        </Border>
+                        <Border Background="#1E262660" CornerRadius="8" Padding="12,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="一键清理" FontSize="15" FontWeight="Medium" Foreground="{DynamicResource White}"/>
+                                    <TextBlock Text="同时清理助手日志和更新文件，不影响设置、统计数据与外部导入日志。"
+                                               FontSize="11" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                               MaxWidth="400" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                                <Button x:Name="CleanupAllButton" Grid.Column="1" Content="一键清理" Style="{DynamicResource BtnGold}"
+                                        VerticalAlignment="Center" Margin="10,0,0,0" IsEnabled="False" Click="CleanupAllClick"/>
+                            </Grid>
+                        </Border>
+                        <TextBlock x:Name="CleanupStatusText" Style="{StaticResource UiScaleFeedback}"/>
+                    </StackPanel>
+                </Expander>
+            </Border>
+
             <!-- ========== 卡片：关于与开源许可 ========== -->
             <Border Style="{DynamicResource QuestCard}">
                 <StackPanel>
