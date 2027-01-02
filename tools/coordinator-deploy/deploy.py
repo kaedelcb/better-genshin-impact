@@ -35,7 +35,11 @@ def remote(script, mode, revision="", archive=b"", base="", *, read_revision=Fal
             "raise SystemExit(result.returncode)\n"
         ).encode("utf-8")
     else:
-        command, payload = shlex.join(args), archive
+        # Send the script as ASCII base64: Windows OpenSSH can mangle the
+        # non-ASCII messages in apply.sh before the remote shell parses it.
+        encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        remote_args = shlex.join(["coordinator-deploy", mode, SERVER_ROOT, HEALTH_URL, revision, digest, base])
+        command, payload = f"bash -c \"$(printf %s '{encoded}' | base64 -d)\" {remote_args}", archive
     result = subprocess.run([
         "ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "UpdateHostKeys=no", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
