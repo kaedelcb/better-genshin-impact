@@ -10,6 +10,10 @@ public class AssistConfig : IJsonOnDeserialized
     [JsonPropertyName("serverUrl")]
     public string ServerUrl { get; set; } = "http://localhost:5000";
 
+    /// <summary>组队广场地址；默认使用当前 IP HTTP 入口，可在组队广场页手动修改并持久化。</summary>
+    [JsonPropertyName("teamSquareUrl")]
+    public string TeamSquareUrl { get; set; } = "http://121.4.78.52:8080/team";
+
     /// <summary>总开关·手动单机（离线优先原则）：true=整个软件不连接服务器，联机功能全部不可用；
     /// ServerUrl 留空时无论本字段如何都恒为单机。持久化，重启保持。</summary>
     [JsonPropertyName("standaloneMode")]

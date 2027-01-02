@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using MultiplayerHoeingAssistant.Helpers;
+using MultiplayerHoeingAssistant.ViewModels;
 
 namespace MultiplayerHoeingAssistant.Views;
 
@@ -37,7 +38,13 @@ public partial class TeamSquarePage : UserControl
                 owner.StateChanged += Owner_StateChanged;
                 owner.Closed += Owner_Closed;
             }
+            if (DataContext is MainViewModel vm) TeamSquareUrlBox.Text = vm.TeamSquareUrl;
             UpdateActivity();
+        };
+        DataContextChanged += (_, _) =>
+        {
+            if (DataContext is MainViewModel vm && !TeamSquareUrlBox.IsKeyboardFocusWithin)
+                TeamSquareUrlBox.Text = vm.TeamSquareUrl;
         };
         IsVisibleChanged += (_, _) => UpdateActivity();
         Unloaded += (_, _) => ReleasePage();
@@ -136,7 +143,7 @@ public partial class TeamSquarePage : UserControl
         WebView2? browser = null;
         try
         {
-            var site = TeamSquareSite.FromEnvironment();
+            var site = TeamSquareSite.FromEnvironment((DataContext as MainViewModel)?.TeamSquareUrl);
             _site = site;
             OpenBrowserButton.IsEnabled = site is not null;
             if (site is null)
@@ -388,6 +395,37 @@ public partial class TeamSquarePage : UserControl
         RetryButton.Visibility = canRetry ? Visibility.Visible : Visibility.Collapsed;
         if (message is not null && StatusText.IsVisible && AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
             UIElementAutomationPeer.CreatePeerForElement(StatusText)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
+
+    private void SaveTeamSquareUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm)
+        {
+            TeamSquareUrlError.Text = "设置尚未加载，请稍后重试。";
+            TeamSquareUrlError.Visibility = Visibility.Visible;
+            return;
+        }
+        if (!vm.TrySaveTeamSquareUrl(TeamSquareUrlBox.Text, out var normalized, out var error))
+        {
+            TeamSquareUrlError.Text = error;
+            TeamSquareUrlError.Visibility = Visibility.Visible;
+            return;
+        }
+        TeamSquareUrlBox.Text = normalized;
+        TeamSquareUrlError.Text = "";
+        TeamSquareUrlError.Visibility = Visibility.Collapsed;
+        var site = TeamSquareSite.FromEnvironment(normalized);
+        _site = site;
+        OpenBrowserButton.IsEnabled = site is not null;
+        if (site is null)
+        {
+            Fail("广场地址无效，请检查后重试。", canRetry: false);
+            return;
+        }
+        ReleaseBrowser();
+        _failed = false;
+        ShowStatus("正在打开组队广场…");
+        OpenOrResume();
     }
 
     private void Retry_Click(object sender, RoutedEventArgs e)
