@@ -31,7 +31,7 @@
         "type": "Direct",
         "requested": "[1.0.2592.51, )",
         "resolved": "1.0.2592.51",
-        "contentHash": "vXojrLUFBHiEuKUsnD3+g4XSkeT4s5YRJWZCGNg6BHw/ew7aSdhyDykB+RNkW4Uio3+Z1a3/LQw0kVze7H8xeQ=="
+        "contentHash": "AC9aWCthS2JvddYA1jl4dFpLBW3GsLRInhp5dkcBzaFXsRehfoUN9olIUsrH41eNaNYd7z9NRvmy81aUA5aD1g=="
       },
       "Newtonsoft.Json": {
         "type": "Direct",
