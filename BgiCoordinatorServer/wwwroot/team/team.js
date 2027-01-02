@@ -751,9 +751,10 @@ function community(ctx) {
     if (!groupNumber || !groupRules) return null;
     const section = node('section', { class: 'panel team-community', 'aria-label': '公共交流群与群规' },
         node('div', { class: 'team-group-head' },
-            node('h2', {}, '茶包联机交流群 · QQ 群 ', node('span', { class: 'team-number' }, groupNumber)),
-            button('复制交流群号', () => copyText(ctx, String(groupNumber), '已复制交流群号', '手动复制交流群号'))),
-        node('p', { class: 'team-rules team-prose' }, groupRules));
+            node('div', { class: 'team-group-copy' },
+                node('h2', {}, '茶包联机交流群 · QQ 群 ', node('span', { class: 'team-number' }, groupNumber)),
+                node('p', { class: 'team-rules team-prose' }, groupRules)),
+            button('复制交流群号', () => copyText(ctx, String(groupNumber), '已复制交流群号', '手动复制交流群号'))));
     if (typeof announcement === 'string' && announcement.trim()) section.append(node('p', { class: 'team-ordinary-announcement team-prose muted' }, announcement));
     return section;
 }

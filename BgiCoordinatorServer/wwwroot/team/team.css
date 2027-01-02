@@ -27,11 +27,20 @@
 .team-shell :is(button,input,select,textarea,summary,a,[tabindex]):focus-visible,.team-dialog :is(button,input,select,textarea,summary,a):focus-visible{outline:2px solid var(--gold);outline-offset:3px}
 .team-shell .panel{margin-bottom:14px}
 .team-shell .panel-header{flex-wrap:wrap}
-.team-community{border-color:#6b5d40;background:#25253e}
+.team-community{padding:10px 14px;margin-bottom:12px;border-color:#6b5d40;background:#25253e}
+.team-community .team-group-head{flex-wrap:nowrap;gap:8px 12px}
+.team-group-copy{display:flex;align-items:center;gap:8px 14px;min-width:0;flex:1;flex-wrap:nowrap}
 .team-community h2,.team-dialog h2{color:var(--gold)}
-.team-community .team-rules{margin-top:8px;color:#f2dfae}
+.team-community h2{margin:0;font-size:13px;line-height:1.4;white-space:nowrap}
+.team-community .team-rules{margin:0;font-size:12px;line-height:1.5;color:#f2dfae;white-space:nowrap}
+.team-community .btn{padding:4px 10px;min-height:28px;font-size:12px;white-space:nowrap}
 .team-community .team-number,.team-contact-value{user-select:all;font-variant-numeric:tabular-nums}
-.team-community .team-ordinary-announcement{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.team-community .team-ordinary-announcement{margin-top:8px;padding-top:6px;font-size:12px;border-top:1px solid var(--line)}
+@media(max-width:720px){
+  .team-community .team-group-head{flex-wrap:wrap}
+  .team-group-copy{flex:1 1 100%;flex-wrap:wrap}
+  .team-community h2,.team-community .team-rules{white-space:normal}
+}
 .team-prose{white-space:pre-wrap;overflow-wrap:anywhere}
 .team-notice,.team-warning,.team-form-result:not(:empty){margin:0 0 14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#1b1c31;overflow-wrap:anywhere}
 .team-error,.team-dialog .team-error{color:var(--red)}
